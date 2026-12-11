@@ -8,9 +8,13 @@ import edu.university.enrollment.Participant;
 import edu.university.enrollment.ScholarshipParticipant;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -32,24 +36,26 @@ class EpBvaTest {
         return log.get(log.size() - 1);
     }
 
-    @ParameterizedTest
-    @CsvSource({"0, false", "1, true", "2, true"})
-    void capacity(int capacity, boolean accepted) {
-        if (accepted) {
-            assertEquals(capacity, new CourseEnrollment(capacity, 1000, false).getCapacity());
-        } else {
-            assertThrows(IllegalArgumentException.class, () -> new CourseEnrollment(capacity, 1000, false));
-        }
+    @Test
+    void capacityInvalid() {
+        assertThrows(IllegalArgumentException.class, () -> new CourseEnrollment(0, 1000, false));
     }
 
     @ParameterizedTest
-    @CsvSource({"-1, false", "0, true", "1, true"})
-    void basePrice(long basePrice, boolean accepted) {
-        if (accepted) {
-            assertEquals(basePrice, new CourseEnrollment(1, basePrice, false).calculatePayableAmount(valid("a")));
-        } else {
-            assertThrows(IllegalArgumentException.class, () -> new CourseEnrollment(1, basePrice, false));
-        }
+    @ValueSource(ints = {1, 2})
+    void capacityValid(int capacity) {
+        assertEquals(capacity, new CourseEnrollment(capacity, 1000, false).getCapacity());
+    }
+
+    @Test
+    void basePriceInvalid() {
+        assertThrows(IllegalArgumentException.class, () -> new CourseEnrollment(1, -1, false));
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0, 1})
+    void basePriceValid(long basePrice) {
+        assertEquals(basePrice, new CourseEnrollment(1, basePrice, false).calculatePayableAmount(valid("a")));
     }
 
     @Test
@@ -58,75 +64,69 @@ class EpBvaTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"'', REJECTED", "'   ', REJECTED", "a, PAYMENT_REQUIRED"})
-    void id(String id, RegistrationResult expected) {
+    @CsvSource({"'', REJECTED, REJECTED::EMPTY_ID", "'   ', REJECTED, REJECTED::EMPTY_ID",
+            "a, PAYMENT_REQUIRED, PAYMENT_REQUIRED:a:950:100"})
+    void id(String id, RegistrationResult expected, String audit) {
         CourseEnrollment course = course();
         assertEquals(expected, course.register(valid(id), NOW));
-        if (expected == RegistrationResult.REJECTED) {
-            assertEquals("REJECTED::EMPTY_ID", lastAudit(course));
-        }
+        assertEquals(audit, lastAudit(course));
     }
 
     @ParameterizedTest
-    @CsvSource({"15, REJECTED", "16, PAYMENT_REQUIRED", "17, PAYMENT_REQUIRED",
-            "99, PAYMENT_REQUIRED", "100, PAYMENT_REQUIRED", "101, REJECTED"})
-    void age(int age, RegistrationResult expected) {
+    @CsvSource({"15, REJECTED, REJECTED:a:AGE_OUT_OF_RANGE", "16, PAYMENT_REQUIRED, PAYMENT_REQUIRED:a:950:100",
+            "17, PAYMENT_REQUIRED, PAYMENT_REQUIRED:a:950:100", "99, PAYMENT_REQUIRED, PAYMENT_REQUIRED:a:950:100",
+            "100, PAYMENT_REQUIRED, PAYMENT_REQUIRED:a:950:100", "101, REJECTED, REJECTED:a:AGE_OUT_OF_RANGE"})
+    void age(int age, RegistrationResult expected, String audit) {
         CourseEnrollment course = course();
         assertEquals(expected, course.register(new Participant("a", age, 0, false, false), NOW));
-        if (expected == RegistrationResult.REJECTED) {
-            assertEquals("REJECTED:a:AGE_OUT_OF_RANGE", lastAudit(course));
-        }
+        assertEquals(audit, lastAudit(course));
     }
 
     @ParameterizedTest
-    @CsvSource({"true, REJECTED", "false, PAYMENT_REQUIRED"})
-    void blacklist(boolean blacklisted, RegistrationResult expected) {
+    @CsvSource({"true, REJECTED, REJECTED:a:BLACKLISTED", "false, PAYMENT_REQUIRED, PAYMENT_REQUIRED:a:950:100"})
+    void blacklist(boolean blacklisted, RegistrationResult expected, String audit) {
         CourseEnrollment course = course();
         assertEquals(expected, course.register(new Participant("a", 25, 0, blacklisted, false), NOW));
-        if (expected == RegistrationResult.REJECTED) {
-            assertEquals("REJECTED:a:BLACKLISTED", lastAudit(course));
-        }
+        assertEquals(audit, lastAudit(course));
     }
 
     @ParameterizedTest
-    @CsvSource({"-1, REJECTED", "0, PAYMENT_REQUIRED", "1, PAYMENT_REQUIRED"})
-    void history(int completed, RegistrationResult expected) {
+    @CsvSource({"-1, REJECTED, REJECTED:a:INVALID_HISTORY", "0, PAYMENT_REQUIRED, PAYMENT_REQUIRED:a:950:100",
+            "1, PAYMENT_REQUIRED, PAYMENT_REQUIRED:a:850:100"})
+    void history(int completed, RegistrationResult expected, String audit) {
         CourseEnrollment course = course();
         assertEquals(expected, course.register(new Participant("a", 25, completed, false, false), NOW));
-        if (expected == RegistrationResult.REJECTED) {
-            assertEquals("REJECTED:a:INVALID_HISTORY", lastAudit(course));
-        }
+        assertEquals(audit, lastAudit(course));
+    }
+
+    static Stream<Arguments> prerequisiteCases() {
+        return Stream.of(
+                Arguments.of(false, new Participant("a", 25, 0, false, false), "PAYMENT_REQUIRED:a:950:100"),
+                Arguments.of(true, new Participant("a", 25, 0, false, false), "REJECTED:a:PREREQUISITE"),
+                Arguments.of(true, new Participant("a", 25, 0, false, true), "PAYMENT_REQUIRED:a:950:100"),
+                Arguments.of(true, new ScholarshipParticipant("a", 25, 0, false, false, 0, true),
+                        "PAYMENT_REQUIRED:a:950:100"),
+                Arguments.of(true, new ScholarshipParticipant("a", 25, 0, false, false, 0, false),
+                        "REJECTED:a:PREREQUISITE"));
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "false, false, false, false, PAYMENT_REQUIRED",
-            "true, false, false, false, REJECTED",
-            "true, false, true, false, PAYMENT_REQUIRED",
-            "true, true, false, true, PAYMENT_REQUIRED",
-            "true, true, false, false, REJECTED"})
-    void prerequisite(boolean advanced, boolean scholarship, boolean placement, boolean waiver,
-                      RegistrationResult expected) {
+    @MethodSource("prerequisiteCases")
+    void prerequisite(boolean advanced, Participant participant, String audit) {
         CourseEnrollment course = new CourseEnrollment(5, 1000, advanced);
-        Participant p = scholarship
-                ? new ScholarshipParticipant("a", 25, 0, false, placement, 0, waiver)
-                : new Participant("a", 25, 0, false, placement);
-        assertEquals(expected, course.register(p, NOW));
-        if (expected == RegistrationResult.REJECTED) {
-            assertEquals("REJECTED:a:PREREQUISITE", lastAudit(course));
-        }
+        course.register(participant, NOW);
+        assertEquals(audit, lastAudit(course));
     }
 
     @ParameterizedTest
-    @CsvSource({"-1, REJECTED", "0, PAYMENT_REQUIRED", "1, PAYMENT_REQUIRED",
-            "99, PAYMENT_REQUIRED", "100, PAYMENT_REQUIRED", "101, REJECTED"})
-    void scholarshipRange(int percent, RegistrationResult expected) {
+    @CsvSource({"-1, REJECTED, REJECTED:a:INVALID_SCHOLARSHIP", "0, PAYMENT_REQUIRED, PAYMENT_REQUIRED:a:950:100",
+            "1, PAYMENT_REQUIRED, PAYMENT_REQUIRED:a:950:100", "99, PAYMENT_REQUIRED, PAYMENT_REQUIRED:a:10:100",
+            "100, PAYMENT_REQUIRED, PAYMENT_REQUIRED:a:0:100", "101, REJECTED, REJECTED:a:INVALID_SCHOLARSHIP"})
+    void scholarshipRange(int percent, RegistrationResult expected, String audit) {
         CourseEnrollment course = course();
         assertEquals(expected,
                 course.register(new ScholarshipParticipant("a", 25, 0, false, false, percent, false), NOW));
-        if (expected == RegistrationResult.REJECTED) {
-            assertEquals("REJECTED:a:INVALID_SCHOLARSHIP", lastAudit(course));
-        }
+        assertEquals(audit, lastAudit(course));
     }
 
     @Test
@@ -208,16 +208,15 @@ class EpBvaTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"2, FAILED", "3, LOCKED", "4, LOCKED"})
-    void failedAttempts(int failures, PaymentResult expected) {
+    @CsvSource({"1, FAILED, 2", "2, LOCKED, 3", "3, LOCKED, 4"})
+    void failedAttempts(int earlierFailures, PaymentResult expected, int attempts) {
         CourseEnrollment course = course();
         course.register(valid("a"), NOW);
-        PaymentResult result = null;
-        for (int i = 1; i <= failures; i++) {
-            result = course.pay("a", false, i <= 3 ? NOW : NOW + 15);
+        for (int i = 0; i < earlierFailures; i++) {
+            course.pay("a", false, NOW);
         }
-        assertEquals(expected, result);
-        assertEquals(failures, course.getFailedAttempts("a"));
+        assertEquals(expected, course.pay("a", false, NOW + 15));
+        assertEquals(attempts, course.getFailedAttempts("a"));
     }
 
     @ParameterizedTest
